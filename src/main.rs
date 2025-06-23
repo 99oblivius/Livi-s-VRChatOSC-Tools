@@ -1,5 +1,5 @@
 use std::{
-    net::ToSocketAddrs, sync::Arc
+    net::ToSocketAddrs, sync::Arc, time::Duration
 };
 
 use vrchat_osc::{
@@ -41,17 +41,19 @@ async fn osc_click(client: &VRChatOSC, lock: &Mutex<()>) -> Result<(), Error> {
 async fn clicker(client: &VRChatOSC, lock: &Mutex<()>, rx: tokio::sync::oneshot::Receiver<()>) -> Result<(), Error> {
     let rx = rx.fuse();
     pin_mut!(rx);
+
+    async fn process() {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+    }
+
     loop {
         log::info!("Test!");
-        let task = tokio::time::sleep(tokio::time::Duration::from_millis(1000)).fuse();
+        let task = process().fuse();
+        log::info!("A");
         pin_mut!(task);
         select! {
-            _ = &mut rx => {
-                break;
-            }
-            _ = task => {
-
-            }
+            _ = &mut rx => { break; }
+            _ = task => { }
         }
     };
     log::info!("Loop Ending");
@@ -81,6 +83,11 @@ async fn main() -> anyhow::Result<()> {
     vrchat_osc.clone().register("clicker_enable", root_node, |packet| {
         if let OscPacket::Message(msg) = packet {
             log::info!("Received OSC message: {:?}", msg);
+            if let Some(rosc::OscType::Float(val)) = msg.args.get(0) {
+                if (*val - 0.13).abs() < f32::EPSILON {
+
+                }
+            }
         }
     }).await?;
 
