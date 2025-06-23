@@ -59,7 +59,7 @@ async fn clicker(client: &VRChatOSC, lock: &Mutex<()>, rx: tokio::sync::oneshot:
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Error> {
+async fn main() -> anyhow::Result<()> {
     env_logger::builder()
         .filter_level(log::LevelFilter::Debug)
         .init();
@@ -98,7 +98,7 @@ async fn main() -> Result<(), Error> {
     let cloned_vrchat_osc = vrchat_osc.clone();
     tokio::spawn(async move {
         clicker(&cloned_vrchat_osc, &click_mutex, rx).await.unwrap()
-    }).await.unwrap();
+    }).await?;
 
     vrchat_osc.shutdown().await?;
     Ok(())
