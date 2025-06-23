@@ -1,22 +1,23 @@
 use std::{
-    sync::Arc,
+    net::ToSocketAddrs, sync::Arc
 };
 
 use vrchat_osc::{
-    models::OscRootNode, Error, ServiceType, VRChatOSC
+    models::{OscNode, OscRootNode}, Error, ServiceType, VRChatOSC
 };
 use rosc::{
     OscMessage,
     OscPacket
 };
-use tokio::{self, sync::Mutex};
+use tokio::{self, sync::{oneshot, Mutex}};
+use futures::{pin_mut, select, FutureExt};
 use log;
 use env_logger;
 
 mod osc_inputs;
 use osc_inputs::*;
 
-async fn _osc_button(client: &VRChatOSC, button: OscButton, state: rosc::OscType) -> Result<(), Error> {
+async fn osc_button(client: &VRChatOSC, button: OscButton, state: rosc::OscType) -> Result<(), Error> {
     client.send(
         OscPacket::Message(OscMessage {
             addr: button.to_string(),
@@ -28,20 +29,32 @@ async fn _osc_button(client: &VRChatOSC, button: OscButton, state: rosc::OscType
     Ok(())
 }
 
-async fn _osc_click(client: &VRChatOSC, _lock: &Mutex<()>) -> Result<(), Error> {
-    _osc_button(&client, OscButton::Use(Side::Left), rosc::OscType::Int(1)).await?;
+async fn osc_click(client: &VRChatOSC, lock: &Mutex<()>) -> Result<(), Error> {
+    let _guard = lock.lock().await;
+    osc_button(&client, OscButton::Use(Side::Left), rosc::OscType::Int(1)).await?;
     tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
-    _osc_button(&client, OscButton::Use(Side::Left), rosc::OscType::Int(0)).await?;
+    osc_button(&client, OscButton::Use(Side::Left), rosc::OscType::Int(0)).await?;
     tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
-
     Ok(())
 }
 
-async fn clicker(_client: &VRChatOSC, _lock: &Mutex<()>) -> Result<(), Error> {
+async fn clicker(client: &VRChatOSC, lock: &Mutex<()>, rx: tokio::sync::oneshot::Receiver<()>) -> Result<(), Error> {
+    let rx = rx.fuse();
+    pin_mut!(rx);
     loop {
         log::info!("Test!");
-        tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
+        let task = tokio::time::sleep(tokio::time::Duration::from_millis(1000)).fuse();
+        pin_mut!(task);
+        select! {
+            _ = &mut rx => {
+                break;
+            }
+            _ = task => {
+
+            }
+        }
     };
+    log::info!("Loop Ending");
     Ok(())
 }
 
@@ -54,8 +67,6 @@ async fn main() -> Result<(), Error> {
     let click_mutex: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
 
     let vrchat_osc = VRChatOSC::new().await?;
-    
-    let cloned_vrchat_osc = vrchat_osc.clone();
 
     vrchat_osc.on_connect(move |res| match res {
         ServiceType::Osc(name, addr) => {
@@ -63,17 +74,11 @@ async fn main() -> Result<(), Error> {
         }
         ServiceType::OscQuery(name, addr) => {
             log::info!("Connected to OSCQuery Server: {} at {}", name, addr);
-            let vrchat_osc = cloned_vrchat_osc.clone();
-            tokio::spawn(async move {
-                let params = vrchat_osc.get_parameter_from_addr(
-                    "/avatar/parameters/", addr).await.unwrap();
-                log::info!("Received paramters: {:?}", params);
-            });
         }
     }).await;
 
-    let root_node = OscRootNode::new().with_avatar();
-    vrchat_osc.clone().register("clicker_service", root_node, |packet| {
+    let root_node = OscRootNode::new().add_node(OscNode { full_path: "/avatar/parameters/Booba".to_owned(), ..Default::default()});
+    vrchat_osc.clone().register("clicker_enable", root_node, |packet| {
         if let OscPacket::Message(msg) = packet {
             log::info!("Received OSC message: {:?}", msg);
         }
@@ -81,11 +86,20 @@ async fn main() -> Result<(), Error> {
 
     tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
 
-    log::info!("Waiting for Booba");
+    log::info!("Waiting for Booba!");
+
+    let (tx, rx) = oneshot::channel();
 
     tokio::spawn(async move {
-        clicker(&vrchat_osc, &click_mutex).await
-    }).await.unwrap()?;
+        tokio::signal::ctrl_c().await.unwrap();
+        let _ = tx.send(());
+    });
 
+    let cloned_vrchat_osc = vrchat_osc.clone();
+    tokio::spawn(async move {
+        clicker(&cloned_vrchat_osc, &click_mutex, rx).await.unwrap()
+    }).await.unwrap();
+
+    vrchat_osc.shutdown().await?;
     Ok(())
 }
