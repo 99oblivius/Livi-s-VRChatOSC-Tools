@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+};
 
 use vrchat_osc::{
     models::OscRootNode, Error, ServiceType, VRChatOSC
@@ -7,25 +9,41 @@ use rosc::{
     OscMessage,
     OscPacket
 };
-use tokio;
+use tokio::{self, sync::Mutex};
 use log;
 use env_logger;
 
+mod osc_inputs;
+use osc_inputs::*;
 
-async fn osc_click(client: Arc<VRChatOSC>) -> Result<(), Error> {
+async fn _osc_button(client: &VRChatOSC, button: OscButton, state: rosc::OscType) -> Result<(), Error> {
     client.send(
         OscPacket::Message(OscMessage {
-            addr: "/input/UseLeft".to_owned(), 
-            args: vec![rosc::OscType::Int(1)],
+            addr: button.to_string(),
+            args: vec![state],
         }),
         "VRChat-Client-*"
     ).await?;
 
+    Ok(())
+}
+
+async fn _osc_click(client: &VRChatOSC, _lock: &Mutex<()>) -> Result<(), Error> {
+    _osc_button(&client, OscButton::Use(Side::Left), rosc::OscType::Int(1)).await?;
+    tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
+    _osc_button(&client, OscButton::Use(Side::Left), rosc::OscType::Int(0)).await?;
     tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
 
     Ok(())
 }
 
+async fn clicker(_client: &VRChatOSC, _lock: &Mutex<()>) -> Result<(), Error> {
+    loop {
+        log::info!("Test!");
+        tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
+    };
+    Ok(())
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -33,24 +51,15 @@ async fn main() -> Result<(), Error> {
         .filter_level(log::LevelFilter::Debug)
         .init();
 
-    let vrchat_osc = VRChatOSC::new().await?;
+    let click_mutex: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
 
+    let vrchat_osc = VRChatOSC::new().await?;
+    
     let cloned_vrchat_osc = vrchat_osc.clone();
+
     vrchat_osc.on_connect(move |res| match res {
         ServiceType::Osc(name, addr) => {
             log::info!("Connected to OSC server: {} at {}", name, addr);
-            let vrchat_osc = cloned_vrchat_osc.clone();
-            tokio::spawn(async move {
-                vrchat_osc.send_to_addr(
-                    OscPacket::Message(
-                        OscMessage {
-                            addr: "/avatar/parameters/Booba".to_string(), 
-                            args: vec![rosc::OscType::String("Connected".to_string())],
-                        }), 
-                    addr,
-                ).await.unwrap();
-                log::info!("Sent message to OSC server.");
-            });
         }
         ServiceType::OscQuery(name, addr) => {
             log::info!("Connected to OSCQuery Server: {} at {}", name, addr);
@@ -64,7 +73,7 @@ async fn main() -> Result<(), Error> {
     }).await;
 
     let root_node = OscRootNode::new().with_avatar();
-    vrchat_osc.register("clicker_service", root_node, |packet| {
+    vrchat_osc.clone().register("clicker_service", root_node, |packet| {
         if let OscPacket::Message(msg) = packet {
             log::info!("Received OSC message: {:?}", msg);
         }
@@ -72,7 +81,11 @@ async fn main() -> Result<(), Error> {
 
     tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
 
-    
+    log::info!("Waiting for Booba");
+
+    tokio::spawn(async move {
+        clicker(&vrchat_osc, &click_mutex).await
+    }).await.unwrap()?;
 
     Ok(())
 }
