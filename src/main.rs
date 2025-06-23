@@ -1,5 +1,5 @@
 use std::{
-    net::ToSocketAddrs, sync::Arc, time::Duration
+    sync::{atomic::{AtomicBool, Ordering}, Arc}, time::Duration
 };
 
 use vrchat_osc::{
@@ -47,9 +47,7 @@ async fn clicker(client: &VRChatOSC, lock: &Mutex<()>, rx: tokio::sync::oneshot:
     }
 
     loop {
-        log::info!("Test!");
         let task = process().fuse();
-        log::info!("A");
         pin_mut!(task);
         select! {
             _ = &mut rx => { break; }
@@ -70,22 +68,40 @@ async fn main() -> anyhow::Result<()> {
 
     let vrchat_osc = VRChatOSC::new().await?;
 
+    let cloned_vrchat_osc = vrchat_osc.clone();
     vrchat_osc.on_connect(move |res| match res {
         ServiceType::Osc(name, addr) => {
             log::info!("Connected to OSC server: {} at {}", name, addr);
         }
         ServiceType::OscQuery(name, addr) => {
             log::info!("Connected to OSCQuery Server: {} at {}", name, addr);
+            let vrchat_osc = cloned_vrchat_osc.clone();
+            tokio::spawn(async move {
+                let params = vrchat_osc.get_parameter_from_addr("/avatar/parameters", addr).await.unwrap();
+                log::info!("Received parameters: {:?}", params);
+            });
         }
     }).await;
 
-    let root_node = OscRootNode::new().add_node(OscNode { full_path: "/avatar/parameters/Booba".to_owned(), ..Default::default()});
-    vrchat_osc.clone().register("clicker_enable", root_node, |packet| {
+    let enabled = Arc::new(AtomicBool::new(false));
+    let enabled_clone = enabled.clone();
+
+    let root_node = OscRootNode::new().with_avatar();
+
+    vrchat_osc.register("test", OscRootNode::new(), move |packet | { log::info!("Received an OSC message!!!:\n{:?}", packet)}).await?;
+
+    vrchat_osc.register("clicker_enable", root_node, move |packet| {
+
         if let OscPacket::Message(msg) = packet {
             log::info!("Received OSC message: {:?}", msg);
             if let Some(rosc::OscType::Float(val)) = msg.args.get(0) {
-                if (*val - 0.13).abs() < f32::EPSILON {
 
+                let new_enabled = (*val - 0.13).abs() < f32::EPSILON;
+                let old_enabled = enabled_clone.swap(
+                    new_enabled, Ordering::Relaxed);
+
+                if old_enabled != new_enabled {
+                    log::info!("Enabled bool set to {:?}", new_enabled);
                 }
             }
         }
@@ -102,9 +118,9 @@ async fn main() -> anyhow::Result<()> {
         let _ = tx.send(());
     });
 
-    let cloned_vrchat_osc = vrchat_osc.clone();
+    let clicker_vrchat_osc = vrchat_osc.clone();
     tokio::spawn(async move {
-        clicker(&cloned_vrchat_osc, &click_mutex, rx).await.unwrap()
+        clicker(&clicker_vrchat_osc, &click_mutex, rx).await.unwrap()
     }).await?;
 
     vrchat_osc.shutdown().await?;
