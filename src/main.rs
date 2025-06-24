@@ -9,14 +9,14 @@ use std::{
 use env_logger;
 use futures::{pin_mut, select, FutureExt};
 use log;
-use rosc::{OscMessage, OscPacket, OscType};
+use rosc::{OscMessage, OscPacket};
 use tokio::{
     self,
     sync::{oneshot, Mutex},
 };
 use vrchat_osc::{
-    models::{OscNode, OscRootNode, OscValue},
-    Error, OscQuery, ServiceType, VRChatOSC,
+    models::{OscRootNode, OscValue},
+    Error, ServiceType, VRChatOSC,
 };
 
 mod osc_inputs;
@@ -46,26 +46,34 @@ async fn osc_button(
     Ok(())
 }
 
-async fn osc_click(client: &VRChatOSC, lock: &Mutex<()>) -> Result<(), Error> {
+async fn osc_click(client: &VRChatOSC, lock: &Mutex<()>, delay: u64) -> Result<(), Error> {
     let _guard = lock.lock().await;
-    osc_button(&client, OscButton::Use(Side::Left), rosc::OscType::Int(1)).await?;
-    tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
-    osc_button(&client, OscButton::Use(Side::Left), rosc::OscType::Int(0)).await?;
-    tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
+    osc_button(&client, OscButton::Use(Side::Right), rosc::OscType::Int(1)).await?;
+    tokio::time::sleep(tokio::time::Duration::from_millis(delay / 2)).await;
+    osc_button(&client, OscButton::Use(Side::Right), rosc::OscType::Int(0)).await?;
+    tokio::time::sleep(tokio::time::Duration::from_millis(delay / 2)).await;
     Ok(())
 }
 
 async fn clicker(
     client: &VRChatOSC,
     lock: &Mutex<()>,
+    enabled: &Arc<AtomicBool>,
     rx: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<(), Error> {
     let rx = rx.fuse();
     pin_mut!(rx);
 
-    async fn process() {
-        tokio::time::sleep(Duration::from_millis(2500)).await;
-    }
+    let frequency: u64 = 25;
+    let period: u64 = 1 / frequency * 1000;
+    let delay: u64 = period;
+
+    let process = || async {
+        if enabled.load(Ordering::Relaxed) {
+            osc_click(&client, &lock, delay).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(period.abs_diff(delay))).await;
+    };
 
     loop {
         let task = process().fuse();
@@ -75,29 +83,26 @@ async fn clicker(
             _ = task => { }
         }
     }
-    log::info!("Loop Ending");
+    log::warn!("Loop Ending");
     Ok(())
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Warn)
         .init();
-
-    let click_mutex: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
 
     let vrchat_osc = VRChatOSC::new().await?;
     let enabled = Arc::new(AtomicBool::new(false));
 
-    // on_connect closure
     vrchat_osc
         .on_connect({
             let enabled = enabled.clone();
             let vrchat_osc = vrchat_osc.clone();
             move |res| match res {
                 ServiceType::Osc(name, addr) => {
-                    log::info!("Connected to OSC server: {} at {}", name, addr);
+                    log::warn!("Connected to OSC server: {} at {}", name, addr);
                     let vrchat_osc = vrchat_osc.clone();
                     tokio::spawn(async move {
                         vrchat_osc
@@ -114,7 +119,7 @@ async fn main() -> anyhow::Result<()> {
                     });
                 }
                 ServiceType::OscQuery(name, addr) => {
-                    log::info!("Connected to OSCQuery server: {} at {}", name, addr);
+                    log::warn!("Connected to OSCQuery server: {} at {}", name, addr);
                     let enabled = enabled.clone();
                     let vrchat_osc = vrchat_osc.clone();
                     tokio::spawn(async move {
@@ -134,9 +139,8 @@ async fn main() -> anyhow::Result<()> {
                         {
                             let is_enabled = in_percent_range(val, 13.0);
                             enabled.store(is_enabled, Ordering::Relaxed);
-                            log::info!("Enable set to {:?}", is_enabled);
                         } else {
-                            log::info!("Avatar does not have a Booba parameter!");
+                            log::warn!("Avatar does not have a Booba parameter!");
                         }
                     });
                 }
@@ -144,7 +148,6 @@ async fn main() -> anyhow::Result<()> {
         })
         .await;
 
-    // register closure
     vrchat_osc
         .register("clicker_enable", OscRootNode::new().with_avatar(), {
             let enabled = enabled.clone();
@@ -152,21 +155,13 @@ async fn main() -> anyhow::Result<()> {
                 if let OscPacket::Message(msg) = packet {
                     if msg.addr == "/avatar/parameters/Booba" {
                         if let Some(rosc::OscType::Float(val)) = msg.args.get(0) {
-                            let val_f64 = *val as f64;
-                            let new_enabled = in_percent_range(val_f64, 13.0);
-                            let old_enabled = enabled.swap(new_enabled, Ordering::Relaxed);
-
-                            if old_enabled != new_enabled {
-                                log::info!("Enabled bool set to {:?}", new_enabled);
-                            }
+                            enabled.store(in_percent_range(*val as f64, 13.0), Ordering::Relaxed);
                         }
                     }
                 }
             }
         })
         .await?;
-
-    log::info!("Waiting for Booba!");
 
     let (tx, rx) = oneshot::channel();
     tokio::spawn(async move {
@@ -175,8 +170,9 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let clicker_vrchat_osc = vrchat_osc.clone();
+    let click_mutex: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
     tokio::spawn(async move {
-        clicker(&clicker_vrchat_osc, &click_mutex, rx)
+        clicker(&clicker_vrchat_osc, &click_mutex, &enabled, rx)
             .await
             .unwrap()
     })

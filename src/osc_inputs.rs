@@ -1,11 +1,14 @@
 use std::fmt;
 
+#[allow(dead_code)]
 #[derive(strum_macros::Display)]
 pub(crate) enum Direction { Forward, Backward, Left, Right }
 
+#[allow(dead_code)]
 #[derive(strum_macros::Display)]
 pub(crate) enum Side { Left, Right }
 
+#[allow(dead_code)]
 pub(crate) enum OscButton {
     Move(Direction),
     Look(Side),
