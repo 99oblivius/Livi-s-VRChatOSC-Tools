@@ -18,13 +18,16 @@ use vrchat_osc::{
     models::{OscRootNode, OscValue},
     Error, ServiceType, VRChatOSC,
 };
+use num_traits::Float;
 
 mod osc_inputs;
 use osc_inputs::*;
 
-fn in_percent_range(val: f64, percent: f64) -> bool {
-    let lower = (percent - 0.5) / 100.0 - f64::EPSILON;
-    let upper = (percent + 0.5) / 100.0 + f64::EPSILON;
+fn in_percent_range<T>(val: T, percent: T) -> bool where T: Float {
+    let half = T::from(0.5).unwrap();
+    let hundred = T::from(100.0).unwrap();
+    let lower = (percent - half) /hundred - T::epsilon();
+    let upper = (percent + half) /hundred + T::epsilon();
     val >= lower && val < upper
 }
 
@@ -137,7 +140,7 @@ async fn main() -> anyhow::Result<()> {
                                     _ => None,
                                 })
                         {
-                            let is_enabled = in_percent_range(val, 13.0);
+                            let is_enabled = in_percent_range(val, 13.0f64);
                             enabled.store(is_enabled, Ordering::Relaxed);
                         } else {
                             log::warn!("Avatar does not have a Booba parameter!");
@@ -155,7 +158,7 @@ async fn main() -> anyhow::Result<()> {
                 if let OscPacket::Message(msg) = packet {
                     if msg.addr == "/avatar/parameters/Booba" {
                         if let Some(rosc::OscType::Float(val)) = msg.args.get(0) {
-                            enabled.store(in_percent_range(*val as f64, 13.0), Ordering::Relaxed);
+                            enabled.store(in_percent_range(*val, 13.0f32), Ordering::Relaxed);
                         }
                     }
                 }
