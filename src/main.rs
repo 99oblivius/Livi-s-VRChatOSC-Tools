@@ -9,7 +9,7 @@ use std::{
 use env_logger;
 use futures::{pin_mut, select, FutureExt};
 use log;
-use rosc::{OscMessage, OscPacket};
+use vrchat_osc::rosc::{OscMessage, OscPacket};
 use tokio::{
     self,
     sync::{oneshot, Mutex},
@@ -34,7 +34,7 @@ fn in_percent_range<T>(val: T, percent: T) -> bool where T: Float {
 async fn osc_button(
     client: &VRChatOSC,
     button: OscButton,
-    state: rosc::OscType,
+    state: vrchat_osc::rosc::OscType,
 ) -> Result<(), Error> {
     client
         .send(
@@ -51,9 +51,9 @@ async fn osc_button(
 
 async fn osc_click(client: &VRChatOSC, lock: &Mutex<()>, delay: u64) -> Result<(), Error> {
     let _guard = lock.lock().await;
-    osc_button(&client, OscButton::Use(Side::Right), rosc::OscType::Int(1)).await?;
+    osc_button(&client, OscButton::Use(Side::Right), vrchat_osc::rosc::OscType::Int(1)).await?;
     tokio::time::sleep(tokio::time::Duration::from_millis(delay / 2)).await;
-    osc_button(&client, OscButton::Use(Side::Right), rosc::OscType::Int(0)).await?;
+    osc_button(&client, OscButton::Use(Side::Right), vrchat_osc::rosc::OscType::Int(0)).await?;
     tokio::time::sleep(tokio::time::Duration::from_millis(delay / 2)).await;
     Ok(())
 }
@@ -96,7 +96,7 @@ async fn main() -> anyhow::Result<()> {
         .filter_level(log::LevelFilter::Warn)
         .init();
 
-    let vrchat_osc = VRChatOSC::new().await?;
+    let vrchat_osc = VRChatOSC::new(None).await?;
     let enabled = Arc::new(AtomicBool::new(false));
 
     vrchat_osc
@@ -112,7 +112,7 @@ async fn main() -> anyhow::Result<()> {
                             .send_to_addr(
                                 OscPacket::Message(OscMessage {
                                     addr: "/avatar/parameters/VRChatOSC".to_string(),
-                                    args: vec![rosc::OscType::String("Connected".to_string())],
+                                    args: vec![vrchat_osc::rosc::OscType::String("Connected".to_string())],
                                 }),
                                 addr,
                             )
@@ -157,7 +157,7 @@ async fn main() -> anyhow::Result<()> {
             move |packet| {
                 if let OscPacket::Message(msg) = packet {
                     if msg.addr == "/avatar/parameters/Booba" {
-                        if let Some(rosc::OscType::Float(val)) = msg.args.get(0) {
+                        if let Some(vrchat_osc::rosc::OscType::Float(val)) = msg.args.get(0) {
                             enabled.store(in_percent_range(*val, 13.0f32), Ordering::Relaxed);
                         }
                     }
